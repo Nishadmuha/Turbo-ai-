@@ -1,22 +1,22 @@
 import { MongoClient } from 'mongodb';
+import { normalizeMongoConfig, safeMongoError } from '../server/mongo-config.mjs';
 
 // Take one consistent published-content snapshot before rendering. This also
 // works in a cloud build where the deployed API does not exist yet.
 export async function loadMongoBlogSnapshot(env) {
   if (env.MONGODB_URI) {
-    const name = env.MONGODB_DB || 'turbo_ai_cms';
-    if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error('Invalid MongoDB database name.');
     let client;
     try {
-      client = new MongoClient(env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+      const { uri, name } = normalizeMongoConfig(env.MONGODB_URI, env.MONGODB_DB || 'turbo_ai_cms');
+      client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
       return await client.db(name).collection('cms_entries').find(
         { kind: 'blog', status: 'published' }, { projection: { _id: 0 } },
       ).sort({ published_at: -1 }).toArray();
-    } catch {
-      throw new Error('Cannot build published blog pages: MongoDB is unavailable. Check the hosting MONGODB_URI, database permissions, and Atlas network access. Connection details have been omitted.');
+    } catch (error) {
+      throw safeMongoError(error, 'Cannot build published blog pages');
     } finally {
-      await client?.close();
+      await client?.close().catch(() => {});
     }
   }
   const api = env.CMS_PRERENDER_API_URL?.replace(/\/$/, '');

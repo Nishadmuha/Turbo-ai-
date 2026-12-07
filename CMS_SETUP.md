@@ -70,6 +70,25 @@ Both repositories use Vercel's connected Git deployment. The optional GitHub Act
 
 When an administrator already maintains `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` as GitHub Actions secrets, the manual **Configure production CMS** workflow can inspect the hosting setup. Its `apply` mode requires `MONGODB_URI` as an encrypted Actions secret when production has no database connection. It verifies the `turbo-ai.ca` domain and linked repository, preserves existing database credentials, applies only production CMS settings, and requests a deployment of the selected main-branch commit. It never prints connection strings or tokens.
 
+### When a MongoDB-enabled build fails
+
+Adding `MONGODB_URI` enables published-blog rendering during the build. A failed redeployment does not replace the previous successful production deployment, so the live CMS may still show the older missing-configuration message. Check the **failed deployment's build logs**, not just the live admin screen.
+
+The MongoDB loader reports a fixed diagnostic code without exposing connection details:
+
+| Code | What to check |
+| --- | --- |
+| `MONGO_URI_FORMAT` / `MONGO_URI_MISSING` | Enter only the connection URL as the Vercel variable's value, not `MONGODB_URI=...` or a complete `.env` file. Leading/trailing whitespace and one matching pair of surrounding quotes are accepted. |
+| `MONGO_DATABASE_NAME` | Set `MONGODB_DB` to `turbo_ai_cms`. |
+| `MONGO_AUTHENTICATION` | Confirm the Atlas database user's password and connection string authentication settings. |
+| `MONGO_PERMISSIONS` | Confirm the database user can read the configured database; the live CMS also needs its write/index permissions. |
+| `MONGO_DNS` / `MONGO_TLS` | Check the cluster hostname, availability, DNS resolution and certificate trust. |
+| `MONGO_NETWORK` | Check cluster availability, outbound connectivity and Atlas Network Access for **both the build environment and runtime functions**. This code does not prove which network restriction is responsible. |
+
+If the project already uses Vercel Static IPs, ensure **Use Static IPs for builds** is enabled and the assigned IPs are in Atlas's access list. Function traffic and build traffic otherwise may have different outbound addresses. See [Vercel networking guidance](https://vercel.com/academy/optimize-your-vercel-account/backend-egress) and [Atlas connection troubleshooting](https://www.mongodb.com/docs/atlas/troubleshoot-connection/).
+
+Run `npm run cms:check-db` in the failing environment to verify the connection and blog-read permissions without changing data. Locally it reads `.env.local`; on the host it uses the configured server variables. A successful local check alone does not establish that the cloud environment has the same network access.
+
 ### Other hosting
 
 A live MongoDB blog CMS requires a Node server or a reverse proxy routing `/api/cms` to the backend on the same origin as the website. Copying `dist` to a static host alone cannot connect to MongoDB. Netlify's existing static configuration does not deploy this Vercel function; use a separate Node backend or implement a host-specific function adapter. For a standalone Node deployment, configure `NODE_ENV=production`, HTTPS, and exact allowed origins in `CMS_ORIGINS`. If changing the API port, update the Vite proxy target as well.
