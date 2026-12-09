@@ -23,8 +23,8 @@ The MongoDB connection string stays in the Node server. Never put it in a `VITE_
 ## Blog publishing
 
 1. Open **Blog Posts**, create a post or edit an existing one, and enter its title, slug, excerpt, Markdown article, featured image, and article details.
-2. Use **Media** to upload an image, then select it in the post editor. Uploads accept PNG, JPEG, WebP, AVIF, and GIF, up to 4 MB. Add descriptive alt text when uploading.
-3. Review the Markdown preview and **Search & social** fields. Leaving the SEO title or description blank uses the post title or excerpt. Raw HTML in Markdown is not rendered.
+2. Upload directly under **Featured image**: choose a file, add an image description, and click **Upload & select image**. The uploaded image is selected automatically. You can also choose an existing library image or paste its URL. Uploads accept PNG, JPEG, WebP, AVIF, and GIF, up to 4 MB; the separate **Media** screen remains available for library management.
+3. To add a link, select text in the article and click **Insert link** (or press Ctrl/Cmd+K), enter the destination and link text, then click **Add link**. Review the content preview and **Search & social** fields. Leaving the SEO title or description blank uses the post title or excerpt. Articles are stored as Markdown; raw HTML is not rendered.
 4. Save as **Draft** while preparing the post. Choose **Published** and **Save & publish** when ready. Only published posts are available through the public blog API; the editor preview is not a public draft URL.
 5. Refresh the static build after publishing, unpublishing, deleting, changing a slug, or updating SEO. Administrators can use **Settings → Refresh blog search pages** when `CMS_ALLOW_LOCAL_BUILD=true` is set on the server. Otherwise, run `npm run build` locally.
 

@@ -7,6 +7,8 @@ import { createTeamUser, deleteEntry, deleteMedia, getAdminEntries, getAdminEntr
 import { emptyEntry, kindLabels, kindPaths, publicPath, type CmsEntry, type CmsEntryInput, type CmsMedia, type ContentKind, type ContentStatus } from "./types";
 import { SeoPreview } from "./SeoPreview";
 import { BuildControls } from "./BuildControls";
+import { ArticleEditor } from "./ArticleEditor";
+import { ImagePicker } from "./ImagePicker";
 import "./admin.css";
 
 function toInput(entry: CmsEntry): CmsEntryInput {
@@ -141,6 +143,10 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
   const navigate = useNavigate();
   const [entry, setEntry] = useState<CmsEntryInput>(emptyEntry(kind));
   const [media, setMedia] = useState<CmsMedia[]>([]);
+  const [mediaLoading, setMediaLoading] = useState(true);
+  const [mediaError, setMediaError] = useState("");
+  const [uploads, setUploads] = useState({ hero_image: false, og_image: false });
+  const mediaRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState(false);
@@ -149,6 +155,15 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [savedMessage, setSavedMessage] = useState("");
   const dirty = JSON.stringify(entry) !== baseline;
+  const uploadingImage = uploads.hero_image || uploads.og_image;
+  const refreshMedia = useCallback(async () => {
+    const request = ++mediaRequest.current;
+    setMediaLoading(true); setMediaError("");
+    try { const items = await getMedia(); if (request === mediaRequest.current) setMedia(items); }
+    catch (failure) { if (request === mediaRequest.current) setMediaError((failure as Error).message || "The image library could not be loaded."); }
+    finally { if (request === mediaRequest.current) setMediaLoading(false); }
+  }, []);
+  useEffect(() => { void refreshMedia(); return () => { mediaRequest.current += 1; }; }, [refreshMedia]);
   useEffect(() => {
     let active = true;
     const initial = emptyEntry(kind);
@@ -156,33 +171,38 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
     if (id) getAdminEntry(id).then((record) => { if (record.kind !== "blog") throw new Error("Only blog posts can be edited in this workspace."); if (active) { const input = toInput(record); setEntry(input); setBaseline(JSON.stringify(input)); } })
       .catch((failure: Error) => { if (active) { setError(failure.message); setLoadFailed(true); } })
       .finally(() => { if (active) setLoading(false); });
-    getMedia().then((items) => { if (active) setMedia(items); }).catch(() => {});
     return () => { active = false; };
   }, [kind, id]);
   useEffect(() => {
-    if (!dirty || busy) return;
+    if ((!dirty && !uploadingImage) || busy) return;
     const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     const beforeLink = (event: MouseEvent) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link = (event.target as Element | null)?.closest("a");
       if (!link || link.target === "_blank" || link.href === window.location.href || link.getAttribute("href")?.startsWith("#")) return;
-      if (!window.confirm("You have unsaved changes. Leave without saving?")) { event.preventDefault(); event.stopPropagation(); }
+      if (!window.confirm(uploadingImage ? "An image is uploading. Leave before it finishes?" : "You have unsaved changes. Leave without saving?")) { event.preventDefault(); event.stopPropagation(); }
     };
     window.addEventListener("beforeunload", beforeUnload);
     document.addEventListener("click", beforeLink, true);
     return () => { window.removeEventListener("beforeunload", beforeUnload); document.removeEventListener("click", beforeLink, true); };
-  }, [dirty, busy]);
+  }, [dirty, busy, uploadingImage]);
   function update<K extends keyof CmsEntryInput>(field: K, value: CmsEntryInput[K]) { setEntry((current) => ({ ...current, [field]: value })); }
   function listField(field: "tags", value: string) { update(field, value.split("\n").map((part) => part.trim()).filter(Boolean)); }
   async function submit(event: FormEvent) {
     event.preventDefault(); setError(""); setSavedMessage("");
+    if (uploadingImage) { setError("Wait for the image upload to finish before saving."); return; }
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.slug)) { setError("Slug must use lowercase letters, numbers, and hyphens."); return; }
     setBusy(true);
     try { const saved = await saveEntry(entry, id); const input = toInput(saved); setEntry(input); setBaseline(JSON.stringify(input)); setSavedMessage(saved.status === "published" ? "Published changes saved." : "Draft saved. It is not visible on the website."); navigate(`/admin/${kindPaths[kind]}/${saved.id}`, { replace: true }); }
     catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
   }
-  const mediaPicker = (field: "hero_image" | "og_image") => <select aria-label={`Choose ${field.replace("_", " ")}`} value="" onChange={(event) => update(field, event.target.value)} className="mt-2 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2 text-sm"><option value="">Choose uploaded image…</option>{media.map((item) => <option key={item.id} value={mediaUrl(item.path)}>{item.name}</option>)}</select>;
+  const imagePicker = (field: "hero_image" | "og_image") => <ImagePicker field={field} disabled={busy} value={entry[field]} media={media} mediaLoading={mediaLoading} mediaError={mediaError} onChange={value => update(field, value)} onReload={() => { void refreshMedia(); }} onBusyChange={value => setUploads(current => ({ ...current, [field]: value }))} onUploaded={item => {
+    mediaRequest.current += 1;
+    setMedia(current => [item, ...current.filter(existing => existing.id !== item.id)]);
+    setMediaLoading(false); setMediaError("");
+    update(field, mediaUrl(item.path));
+  }} />;
   if (loading) return <p role="status">Loading content…</p>;
   if (loadFailed) return <div role="alert"><h1 className="text-2xl font-bold">This entry could not be loaded</h1><p className="mt-3 text-rose-300">{error}</p><Link to={`/admin/${kindPaths[kind]}`} className="mt-5 inline-block text-blue-300">Return to {kindLabels[kind].toLowerCase()}</Link></div>;
   return <><div className="flex flex-wrap items-center justify-between gap-3"><div><Link to={`/admin/${kindPaths[kind]}`} className="text-sm text-blue-300">{kindLabels[kind]}</Link><h1 className="mt-2 text-3xl font-bold">{id ? `Edit ${kind}` : `New ${kind}`}</h1></div>{id && entry.status === "published" && <Link to={publicPath(entry)} target="_blank" className="text-blue-300">View published page</Link>}</div>
@@ -192,15 +212,15 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
           <Field label="Title" value={entry.title} onChange={(value) => update("title", value)} required />
           <Field label="Slug" value={entry.slug} onChange={(value) => update("slug", value.toLowerCase().replace(/\s+/g, "-"))} required hint={`Public URL: ${publicPath(entry)}`} />
           <Field label="Excerpt" value={entry.summary} onChange={(value) => update("summary", value)} multiline />
-          <div><Field label="Featured image URL" value={entry.hero_image} onChange={(value) => update("hero_image", value)} />{mediaPicker("hero_image")}{entry.hero_image && /^(https?:\/\/|\/(?!\/))/.test(entry.hero_image) && <img src={entry.hero_image} alt="Selected featured image preview" className="mt-4 max-h-52 w-full rounded-lg object-cover" />}</div>
-          <Field label="Article (Markdown)" value={entry.body} onChange={(value) => update("body", value)} multiline hint="Use Markdown for headings, lists, links, and emphasis. Raw HTML is not rendered." />
+          {imagePicker("hero_image")}
+          <ArticleEditor value={entry.body} onChange={value => update("body", value)} />
           <button type="button" onClick={() => setPreview(!preview)} className="text-sm text-blue-300">{preview ? "Hide" : "Show"} content preview</button>
           {preview && <div className="prose prose-invert max-w-none rounded-lg border border-white/10 bg-[#07111f] p-5"><ReactMarkdown>{entry.body}</ReactMarkdown></div>}
         </section>
         <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Article details</h2><Field label="Author" value={entry.author} onChange={(value) => update("author", value)} /><Field label="Category" value={entry.category} onChange={(value) => update("category", value)} /><Field label="Tags (one per line)" value={entry.tags.join("\n")} onChange={(value) => listField("tags", value)} multiline /><Field label="Reading time (minutes)" value={String(entry.reading_time)} onChange={(value) => update("reading_time", Math.max(0, Number(value) || 0))} /><Field label="Published date (ISO 8601)" value={entry.published_at ?? ""} onChange={(value) => update("published_at", value || null)} hint="Leave empty to use the publish time." /></section>
-        <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Search & social</h2><SeoPreview entry={entry} /><Field label="SEO title" value={entry.seo_title} onChange={(value) => update("seo_title", value)} hint={`${entry.seo_title.length} characters · Leave blank to use the post title.`} /><Field label="SEO description" value={entry.seo_description} onChange={(value) => update("seo_description", value)} multiline hint={`${entry.seo_description.length} characters · Leave blank to use the excerpt.`} /><Field label="Keywords" value={entry.seo_keywords} onChange={(value) => update("seo_keywords", value)} /><Field label="Canonical URL" value={entry.canonical_url} onChange={(value) => update("canonical_url", value)} hint="Leave blank to use this page’s public URL. Only set another URL when it is the preferred version of the same content." /><Field label="Open Graph title" value={entry.og_title} onChange={(value) => update("og_title", value)} /><Field label="Open Graph description" value={entry.og_description} onChange={(value) => update("og_description", value)} multiline /><div><Field label="Open Graph image URL" value={entry.og_image} onChange={(value) => update("og_image", value)} />{mediaPicker("og_image")}</div><label className="block text-sm">Search visibility<select value={entry.robots} onChange={(event) => update("robots", event.target.value as CmsEntryInput["robots"])} className="mt-1 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2"><option value="index,follow">Allow search indexing</option><option value="noindex,nofollow">Ask search engines not to index</option></select></label><p className="text-sm text-slate-400">Search visibility does not make a published page private. Use Draft to keep content off the public website.</p></section>
+        <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Search & social</h2><SeoPreview entry={entry} /><Field label="SEO title" value={entry.seo_title} onChange={(value) => update("seo_title", value)} hint={`${entry.seo_title.length} characters · Leave blank to use the post title.`} /><Field label="SEO description" value={entry.seo_description} onChange={(value) => update("seo_description", value)} multiline hint={`${entry.seo_description.length} characters · Leave blank to use the excerpt.`} /><Field label="Keywords" value={entry.seo_keywords} onChange={(value) => update("seo_keywords", value)} /><Field label="Canonical URL" value={entry.canonical_url} onChange={(value) => update("canonical_url", value)} hint="Leave blank to use this page’s public URL. Only set another URL when it is the preferred version of the same content." /><Field label="Open Graph title" value={entry.og_title} onChange={(value) => update("og_title", value)} /><Field label="Open Graph description" value={entry.og_description} onChange={(value) => update("og_description", value)} multiline />{imagePicker("og_image")}<label className="block text-sm">Search visibility<select value={entry.robots} onChange={(event) => update("robots", event.target.value as CmsEntryInput["robots"])} className="mt-1 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2"><option value="index,follow">Allow search indexing</option><option value="noindex,nofollow">Ask search engines not to index</option></select></label><p className="text-sm text-slate-400">Search visibility does not make a published page private. Use Draft to keep content off the public website.</p></section>
       </div>
-      <aside className="h-fit space-y-4 rounded-xl border border-white/10 bg-[#0b192a] p-5 xl:sticky xl:top-6"><h2 className="text-xl font-bold">Publishing</h2><p role="status" className={`text-sm ${dirty ? "text-amber-200" : "text-slate-400"}`}>{dirty ? "Unsaved changes" : id ? "All changes saved" : "New draft"}</p><label className="block text-sm">Status<select value={entry.status} onChange={(event) => update("status", event.target.value as ContentStatus)} className="mt-1 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2"><option value="draft">Draft</option><option value="published">Published</option></select></label><p className="text-sm text-slate-400">{entry.status === "published" ? "Saving makes this content available on the website. Search engines may take time to pick up changes." : "Drafts are available only to your content team."}</p><p className="text-sm text-slate-400">After publishing, use Settings to refresh static blog pages and the sitemap.</p>{error && <p role="alert" className="text-sm text-rose-300">{error}</p>}{savedMessage && !dirty && <p role="status" className="text-sm text-emerald-300">{savedMessage}</p>}<button disabled={busy} className="w-full rounded-lg bg-blue-600 px-4 py-3 font-bold hover:bg-blue-500 disabled:opacity-50">{busy ? "Saving…" : entry.status === "published" ? "Save & publish" : "Save draft"}</button></aside>
+      <aside className="h-fit space-y-4 rounded-xl border border-white/10 bg-[#0b192a] p-5 xl:sticky xl:top-6"><h2 className="text-xl font-bold">Publishing</h2><p role="status" className={`text-sm ${dirty ? "text-amber-200" : "text-slate-400"}`}>{dirty ? "Unsaved changes" : id ? "All changes saved" : "New draft"}</p><label className="block text-sm">Status<select value={entry.status} onChange={(event) => update("status", event.target.value as ContentStatus)} className="mt-1 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2"><option value="draft">Draft</option><option value="published">Published</option></select></label><p className="text-sm text-slate-400">{entry.status === "published" ? "Saving makes this content available on the website. Search engines may take time to pick up changes." : "Drafts are available only to your content team."}</p><p className="text-sm text-slate-400">After publishing, use Settings to refresh static blog pages and the sitemap.</p>{error && <p role="alert" className="text-sm text-rose-300">{error}</p>}{savedMessage && !dirty && <p role="status" className="text-sm text-emerald-300">{savedMessage}</p>}<button disabled={busy || uploadingImage} className="w-full rounded-lg bg-blue-600 px-4 py-3 font-bold hover:bg-blue-500 disabled:opacity-50">{busy ? "Saving…" : entry.status === "published" ? "Save & publish" : "Save draft"}</button></aside>
     </form></>;
 }
 

@@ -18,6 +18,7 @@
     "test:cms-build": "node --test server/rebuild.test.mjs",
     "test:cms-deployment": "node --test server/serverless.test.mjs server/mongo-config.test.mjs scripts/cms-build.test.mjs scripts/configure-vercel-cms.test.mjs",
     "test:deployment": "node scripts/test-production-deployment.mjs",
+    "test:analytics-csp": "node scripts/test-analytics-csp.mjs",
     "build": "tsc -b && vite build && npm run prerender",
     "prerender": "node scripts/prerender.js",
     "cms:export": "node scripts/export-cms-seed.mjs",
