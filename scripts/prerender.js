@@ -5,6 +5,7 @@ import { loadEnv, preview as startPreview } from 'vite';
 import { createClient } from '@supabase/supabase-js';
 import { resolveCmsBuildConfig } from './cms-build-config.mjs';
 import { loadMongoBlogSnapshot, snapshotResponse } from './cms-build-snapshot.mjs';
+import { sanitizePublishedEntry } from '../src/content/retiredProducts.mjs';
 
 const env = { ...loadEnv('production', process.cwd(), ''), ...process.env };
 const { provider: cmsProvider, enabled: cmsEnabled } = resolveCmsBuildConfig(env);
@@ -100,6 +101,9 @@ async function prerender() {
         });
     }
     const page = await browser.newPage();
+    // This runtime-only flag is not serialized into the published HTML.
+    // The build reads blog content from MongoDB, without a local media API.
+    await page.evaluateOnNewDocument(() => { window.__TURBOAI_PRERENDER__ = true; });
     const cmsApi = new URL(env.VITE_CMS_API_URL || '/api/cms', serverUrl);
     const cmsApiPath = cmsApi.pathname.replace(/\/$/, '');
     // Avoid recording build visits or serializing scripts injected by analytics.
@@ -205,6 +209,12 @@ async function prerender() {
             // Give it a moment for any final animations or effects
             await new Promise(r => setTimeout(r, 500));
             if (await page.$('[data-not-found]')) throw new Error(`Route ${route} rendered a not-found page.`);
+            const snapshotEntry = cmsByPath.get(route);
+            const blogEntry = snapshotEntry ? sanitizePublishedEntry(snapshotEntry) : null;
+            if (blogEntry?.hero_image) {
+                const image = await page.$eval('[data-blog-featured-image]', node => ({ src: node.getAttribute('src'), alt: node.getAttribute('alt') }));
+                if (image.src !== blogEntry.hero_image || image.alt !== (blogEntry.hero_image_alt || blogEntry.title)) throw new Error(`Featured image is missing or incorrect while rendering ${route}.`);
+            }
 
             const metadata = await page.evaluate(() => ({
                 canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href'),

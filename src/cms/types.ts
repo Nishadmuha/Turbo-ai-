@@ -18,6 +18,7 @@ export interface CmsEntry {
   hero_title: string;
   hero_description: string;
   hero_image: string;
+  hero_image_alt?: string;
   body: string;
   sections: CmsSection[];
   features: string[];
@@ -80,7 +81,7 @@ export function publicPath(entry: Pick<CmsEntry, "kind" | "slug">) {
 export function emptyEntry(kind: ContentKind): CmsEntryInput {
   return {
     kind, slug: "", title: "", status: "draft", summary: "", hero_title: "",
-    hero_description: "", hero_image: "", body: "", sections: [], features: [],
+    hero_description: "", hero_image: "", hero_image_alt: "", body: "", sections: [], features: [],
     benefits: [], related_products: [], related_industries: [], cta_text: "", cta_url: "",
     seo_title: "", seo_description: "", seo_keywords: "", canonical_url: "",
     og_title: "", og_description: "", og_image: "", robots: "index,follow",

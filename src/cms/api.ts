@@ -21,7 +21,7 @@ export async function getPublishedEntries(kind: ContentKind, limit = 100): Promi
   const promise = (async () => {
     if (mongodbEnabled) return (await cmsRequest<CmsEntrySummary[]>(`/entries?kind=${kind}&limit=${limit}`)).filter((entry) => !isRetiredProduct(entry.kind, entry.slug)).map(sanitizePublishedEntry);
     const { data, error } = await requireClient().from("cms_entries")
-    .select("id,kind,slug,title,status,summary,hero_title,hero_description,hero_image,sections,features,benefits,related_products,related_industries,cta_text,cta_url,seo_title,seo_description,seo_keywords,canonical_url,og_title,og_description,og_image,robots,author,category,tags,reading_time,published_at,created_at,updated_at")
+    .select("id,kind,slug,title,status,summary,hero_title,hero_description,hero_image,hero_image_alt,sections,features,benefits,related_products,related_industries,cta_text,cta_url,seo_title,seo_description,seo_keywords,canonical_url,og_title,og_description,og_image,robots,author,category,tags,reading_time,published_at,created_at,updated_at")
     .eq("kind", kind).eq("status", "published")
     .order("published_at", { ascending: false }).limit(limit);
     if (error) throw error;

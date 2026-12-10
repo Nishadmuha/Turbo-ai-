@@ -1,5 +1,6 @@
 import { MongoClient } from 'mongodb';
 import { normalizeMongoConfig, safeMongoError } from '../server/mongo-config.mjs';
+import { withFeaturedImageAlt } from '../server/entry-images.mjs';
 
 // Take one consistent published-content snapshot before rendering. This also
 // works in a cloud build where the deployed API does not exist yet.
@@ -10,9 +11,11 @@ export async function loadMongoBlogSnapshot(env) {
       const { uri, name } = normalizeMongoConfig(env.MONGODB_URI, env.MONGODB_DB || 'turbo_ai_cms');
       client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
-      return await client.db(name).collection('cms_entries').find(
+      const db = client.db(name);
+      const entries = await db.collection('cms_entries').find(
         { kind: 'blog', status: 'published' }, { projection: { _id: 0 } },
       ).sort({ published_at: -1 }).toArray();
+      return await withFeaturedImageAlt(db, entries);
     } catch (error) {
       throw safeMongoError(error, 'Cannot build published blog pages');
     } finally {

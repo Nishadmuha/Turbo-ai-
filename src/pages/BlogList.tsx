@@ -13,7 +13,7 @@ export function BlogList() {
     const { entries, loading, failed, retry } = usePublishedEntries("blog", visibleCount + 1);
     const posts: BlogPost[] = cmsPublicEnabled
         ? entries.map((entry) => ({ slug: entry.slug, title: entry.title, excerpt: entry.summary,
-            date: entry.published_at || entry.created_at, author: entry.author, image: entry.hero_image,
+            date: entry.published_at || entry.created_at, author: entry.author, image: entry.hero_image, imageAlt: entry.hero_image_alt,
             tags: entry.tags, keywords: entry.seo_keywords, body: "" }))
         : blogPosts;
     const sortedPosts = [...posts].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());

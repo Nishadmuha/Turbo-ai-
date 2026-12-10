@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { once } from 'node:events';
+import process from 'node:process';
 import puppeteer from 'puppeteer';
 
 // Exercise each hosting policy in Chromium. Intercept every external request;
@@ -20,6 +21,38 @@ const allowed = [
   'https://www.googletagmanager.com/test-csp',
 ];
 const forbidden = ['https://unrelated.example.test/collect', 'https://www.google.com.example.test/collect'];
+const liveOrigin = process.argv[2] ? new URL(process.argv[2]) : null;
+if (liveOrigin) {
+  assert.equal(liveOrigin.protocol, 'https:', 'The live check requires HTTPS.');
+  assert.equal(liveOrigin.username + liveOrigin.password + liveOrigin.search + liveOrigin.hash, '', 'Use a public origin without credentials, query, or fragment.');
+  assert.equal(liveOrigin.pathname, '/', 'Use the deployment origin without a path.');
+}
+
+async function checkPage(browser, name, url) {
+  const page = await browser.newPage();
+  const firstParty = new URL(url).origin;
+  const outbound = [];
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (new URL(request.url()).origin === firstParty) return request.continue();
+    outbound.push(request.url());
+    // Do not load tracking code or transmit even synthetic collection events.
+    return request.respond({ status: 200, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: '' });
+  });
+  try {
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    assert.equal(response.status(), 200, `${name}: page is accessible`);
+    assert.ok(response.headers()['content-security-policy'], `${name}: enforced CSP is present`);
+    const results = await page.evaluate(async urls => Promise.all(urls.map(async url => {
+      try { return { url, ok: (await fetch(url, { method: url.includes('/g/collect') ? 'POST' : 'GET' })).ok }; }
+      catch { return { url, ok: false }; }
+    })), [...allowed, `${firstParty}/api/cms/health`, ...forbidden]);
+    for (const result of results) assert.equal(result.ok, !forbidden.includes(result.url), `${name}: ${result.url}`);
+    for (const target of allowed) assert.ok(outbound.includes(target), `${name}: collection request allowed`);
+    for (const target of forbidden) assert.ok(!outbound.includes(target), `${name}: unrelated destination blocked before request`);
+    console.log(`${name}: Google collection and CMS connections allowed; unrelated destinations blocked.`);
+  } finally { await page.close(); }
+}
 let policy;
 const server = http.createServer((req, res) => {
   res.setHeader('Content-Security-Policy', policy);
@@ -42,24 +75,18 @@ try {
     for (const directive of ["default-src 'self'", "frame-ancestors 'none'", "base-uri 'self'", 'upgrade-insecure-requests']) {
       assert.ok(policy.split(';').map(part => part.trim()).includes(directive), `${name}: ${directive} retained`);
     }
-    const page = await browser.newPage();
-    const outbound = [];
-    await page.setRequestInterception(true);
-    page.on('request', request => {
-      if (request.url().startsWith(origin)) return request.continue();
-      outbound.push(request.url());
-      return request.respond({ status: 200, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'intercepted' });
-    });
-    await page.goto(origin);
-    const results = await page.evaluate(async urls => Promise.all(urls.map(async url => {
-      try { return { url, ok: (await fetch(url)).ok }; }
-      catch { return { url, ok: false }; }
-    })), [...allowed, `${origin}/api/cms/health`, ...forbidden]);
-    for (const result of results) assert.equal(result.ok, !forbidden.includes(result.url), `${name}: ${result.url}`);
-    for (const url of allowed) assert.ok(outbound.includes(url), `${name}: collection request allowed`);
-    for (const url of forbidden) assert.ok(!outbound.includes(url), `${name}: unrelated destination blocked before request`);
-    await page.close();
-    console.log(`${name}: Google collection and CMS connections allowed; unrelated destinations blocked.`);
+    const connections = policy.split(';').find(part => part.trim().startsWith('connect-src ')).trim().split(/\s+/).slice(1);
+    for (const target of ['https://www.google-analytics.com', 'https://www.google.com', 'https://*.google-analytics.com']) {
+      assert.ok(connections.includes(target), `${name}: explicit collection hosts and regional Analytics hosts retained`);
+    }
+    await checkPage(browser, name, origin);
+  }
+  if (liveOrigin) {
+    // Test the actual documents so all response headers and any meta-CSP apply.
+    // A fresh browser profile avoids a stale page or service-worker cache.
+    for (const path of ['/', '/admin/login']) {
+      await checkPage(browser, `Live ${path}`, new URL(path, liveOrigin).href);
+    }
   }
 } finally {
   await browser?.close();

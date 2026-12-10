@@ -34,6 +34,9 @@ jobs:
       - name: Run linting
         run: npm run lint
 
+      - name: Check blog heading and image editing
+        run: npm run test:blog-markdown
+
       - name: Build application
         run: npm run build
 

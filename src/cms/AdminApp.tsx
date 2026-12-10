@@ -9,12 +9,13 @@ import { SeoPreview } from "./SeoPreview";
 import { BuildControls } from "./BuildControls";
 import { ArticleEditor } from "./ArticleEditor";
 import { ImagePicker } from "./ImagePicker";
+import { remarkBlogHeadings } from "./markdownTools.mjs";
 import "./admin.css";
 
 function toInput(entry: CmsEntry): CmsEntryInput {
   const { id: _id, created_at: _created, updated_at: _updated, ...input } = entry;
   void _id; void _created; void _updated;
-  return input;
+  return { ...input, hero_image_alt: input.hero_image_alt ?? "" };
 }
 
 function adminKind(segment: string): "blog" | null {
@@ -145,7 +146,7 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
   const [media, setMedia] = useState<CmsMedia[]>([]);
   const [mediaLoading, setMediaLoading] = useState(true);
   const [mediaError, setMediaError] = useState("");
-  const [uploads, setUploads] = useState({ hero_image: false, og_image: false });
+  const [uploads, setUploads] = useState({ hero_image: false, og_image: false, article: false });
   const mediaRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -155,7 +156,7 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [savedMessage, setSavedMessage] = useState("");
   const dirty = JSON.stringify(entry) !== baseline;
-  const uploadingImage = uploads.hero_image || uploads.og_image;
+  const uploadingImage = uploads.hero_image || uploads.og_image || uploads.article;
   const refreshMedia = useCallback(async () => {
     const request = ++mediaRequest.current;
     setMediaLoading(true); setMediaError("");
@@ -197,11 +198,16 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
     catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
   }
-  const imagePicker = (field: "hero_image" | "og_image") => <ImagePicker field={field} disabled={busy} value={entry[field]} media={media} mediaLoading={mediaLoading} mediaError={mediaError} onChange={value => update(field, value)} onReload={() => { void refreshMedia(); }} onBusyChange={value => setUploads(current => ({ ...current, [field]: value }))} onUploaded={item => {
+  function addMedia(item: CmsMedia) {
     mediaRequest.current += 1;
     setMedia(current => [item, ...current.filter(existing => existing.id !== item.id)]);
     setMediaLoading(false); setMediaError("");
-    update(field, mediaUrl(item.path));
+  }
+  const imagePicker = (field: "hero_image" | "og_image") => <ImagePicker field={field} disabled={busy} value={entry[field]} altValue={field === "hero_image" ? entry.hero_image_alt ?? "" : undefined} onAltChange={value => update("hero_image_alt", value)} media={media} mediaLoading={mediaLoading} mediaError={mediaError} onChange={value => {
+    setEntry(current => ({ ...current, [field]: value, ...(field === "hero_image" ? { hero_image_alt: media.find(item => mediaUrl(item.path) === value)?.alt || "" } : {}) }));
+  }} onReload={() => { void refreshMedia(); }} onBusyChange={value => setUploads(current => ({ ...current, [field]: value }))} onUploaded={item => {
+    addMedia(item);
+    setEntry(current => ({ ...current, [field]: mediaUrl(item.path), ...(field === "hero_image" ? { hero_image_alt: item.alt } : {}) }));
   }} />;
   if (loading) return <p role="status">Loading content…</p>;
   if (loadFailed) return <div role="alert"><h1 className="text-2xl font-bold">This entry could not be loaded</h1><p className="mt-3 text-rose-300">{error}</p><Link to={`/admin/${kindPaths[kind]}`} className="mt-5 inline-block text-blue-300">Return to {kindLabels[kind].toLowerCase()}</Link></div>;
@@ -209,13 +215,13 @@ function Editor({ kind, id }: { kind: "blog"; id?: string }) {
     <form onSubmit={submit} className="mt-8 grid max-w-5xl gap-8 xl:grid-cols-[minmax(0,1fr)_290px]">
       <div className="space-y-8">
         <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Content</h2>
-          <Field label="Title" value={entry.title} onChange={(value) => update("title", value)} required />
+          <Field label="Title" value={entry.title} onChange={(value) => update("title", value)} required hint="The article title is the page's only H1 heading." />
           <Field label="Slug" value={entry.slug} onChange={(value) => update("slug", value.toLowerCase().replace(/\s+/g, "-"))} required hint={`Public URL: ${publicPath(entry)}`} />
           <Field label="Excerpt" value={entry.summary} onChange={(value) => update("summary", value)} multiline />
           {imagePicker("hero_image")}
-          <ArticleEditor value={entry.body} onChange={value => update("body", value)} />
+          <ArticleEditor value={entry.body} disabled={busy} media={media} onBusyChange={value => setUploads(current => ({ ...current, article: value }))} onMediaUploaded={addMedia} onChange={value => update("body", value)} />
           <button type="button" onClick={() => setPreview(!preview)} className="text-sm text-blue-300">{preview ? "Hide" : "Show"} content preview</button>
-          {preview && <div className="prose prose-invert max-w-none rounded-lg border border-white/10 bg-[#07111f] p-5"><ReactMarkdown>{entry.body}</ReactMarkdown></div>}
+          {preview && <div className="prose prose-invert max-w-none rounded-lg border border-white/10 bg-[#07111f] p-5"><ReactMarkdown remarkPlugins={[remarkBlogHeadings]}>{entry.body}</ReactMarkdown></div>}
         </section>
         <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Article details</h2><Field label="Author" value={entry.author} onChange={(value) => update("author", value)} /><Field label="Category" value={entry.category} onChange={(value) => update("category", value)} /><Field label="Tags (one per line)" value={entry.tags.join("\n")} onChange={(value) => listField("tags", value)} multiline /><Field label="Reading time (minutes)" value={String(entry.reading_time)} onChange={(value) => update("reading_time", Math.max(0, Number(value) || 0))} /><Field label="Published date (ISO 8601)" value={entry.published_at ?? ""} onChange={(value) => update("published_at", value || null)} hint="Leave empty to use the publish time." /></section>
         <section className="space-y-5 rounded-xl border border-white/10 bg-[#0b192a] p-5"><h2 className="text-xl font-bold">Search & social</h2><SeoPreview entry={entry} /><Field label="SEO title" value={entry.seo_title} onChange={(value) => update("seo_title", value)} hint={`${entry.seo_title.length} characters · Leave blank to use the post title.`} /><Field label="SEO description" value={entry.seo_description} onChange={(value) => update("seo_description", value)} multiline hint={`${entry.seo_description.length} characters · Leave blank to use the excerpt.`} /><Field label="Keywords" value={entry.seo_keywords} onChange={(value) => update("seo_keywords", value)} /><Field label="Canonical URL" value={entry.canonical_url} onChange={(value) => update("canonical_url", value)} hint="Leave blank to use this page’s public URL. Only set another URL when it is the preferred version of the same content." /><Field label="Open Graph title" value={entry.og_title} onChange={(value) => update("og_title", value)} /><Field label="Open Graph description" value={entry.og_description} onChange={(value) => update("og_description", value)} multiline />{imagePicker("og_image")}<label className="block text-sm">Search visibility<select value={entry.robots} onChange={(event) => update("robots", event.target.value as CmsEntryInput["robots"])} className="mt-1 w-full rounded-lg border border-slate-600 bg-[#0c1729] px-3 py-2"><option value="index,follow">Allow search indexing</option><option value="noindex,nofollow">Ask search engines not to index</option></select></label><p className="text-sm text-slate-400">Search visibility does not make a published page private. Use Draft to keep content off the public website.</p></section>

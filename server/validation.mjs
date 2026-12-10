@@ -24,6 +24,7 @@ export function validateEntry(input) {
   if (!['draft', 'published'].includes(input.status)) bad('Invalid publishing status.');
   const result = { kind: input.kind, slug, title, status: input.status };
   for (const field of strings) result[field] = text(input[field] ?? '', field === 'body' ? 150000 : 10000);
+  result.hero_image_alt = text(input.hero_image_alt ?? '', 500);
   for (const field of ['hero_image', 'og_image', 'cta_url']) result[field] = url(result[field]);
   result.canonical_url = url(result.canonical_url, { canonical: true });
   for (const field of arrays) {

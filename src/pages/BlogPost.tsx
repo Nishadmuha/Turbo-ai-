@@ -3,13 +3,14 @@ import { useParams, Link } from "react-router-dom";
 import { SEO } from "../components/SEO";
 import { Container, Section, Divider } from "../components/Container";
 import { blogPosts } from "../content/blog";
-import { motion, useScroll, useTransform } from "framer-motion";
+import { motion } from "framer-motion";
 import { Helmet } from "react-helmet-async";
 import ReactMarkdown from "react-markdown";
 import { cmsPublicEnabled } from "../cms/client";
 import { usePublishedEntry } from "../cms/hooks";
 import { CmsSEO } from "../cms/CmsSEO";
 import { CmsNotFound, CmsUnavailable } from "../cms/CmsContentPage";
+import { remarkBlogHeadings } from "../cms/markdownTools.mjs";
 
 export function BlogPost() {
     const { slug } = useParams();
@@ -18,13 +19,10 @@ export function BlogPost() {
     const post = cmsPublicEnabled
         ? cmsEntry ? { slug: cmsEntry.slug, title: cmsEntry.title, excerpt: cmsEntry.summary,
             date: cmsEntry.published_at || cmsEntry.created_at, author: cmsEntry.author,
-            image: cmsEntry.hero_image, tags: cmsEntry.tags, keywords: cmsEntry.seo_keywords, body: cmsEntry.body } : undefined
+            image: cmsEntry.hero_image, imageAlt: cmsEntry.hero_image_alt, tags: cmsEntry.tags, keywords: cmsEntry.seo_keywords, body: cmsEntry.body } : undefined
         : legacyPost;
-    // Loading and missing posts have no article element to attach a scroll ref.
-    const { scrollYProgress } = useScroll();
-
-    const y = useTransform(scrollYProgress, [0, 1], ["0%", "20%"]);
     const [copied, setCopied] = useState(false);
+    const [failedImage, setFailedImage] = useState("");
 
     const handleShareLinkedIn = () => {
         const url = encodeURIComponent(window.location.href);
@@ -50,6 +48,7 @@ export function BlogPost() {
 
     useEffect(() => {
         window.scrollTo(0, 0);
+        setFailedImage("");
     }, [slug]);
 
     if (loading) return <main data-cms-loading className="min-h-screen bg-charcoal pt-40 text-center text-slate-300">Loading post…</main>;
@@ -87,26 +86,8 @@ export function BlogPost() {
 
             <main className="min-h-screen bg-charcoal">
                 <article>
-                    {/* Hero Section */}
-                    <div className="relative h-[60vh] md:h-[70vh] w-full overflow-hidden">
-                        {/* Background Image / Gradient */}
-                        {post.image ? (
-                            <motion.div style={{ y }} className="absolute inset-0">
-                                <img
-                                    src={post.image}
-                                    alt={post.imageAlt || post.title}
-                                    className="w-full h-full object-cover"
-                                />
-                                <div className="absolute inset-0 bg-charcoal/40 mix-blend-multiply" />
-                            </motion.div>
-                        ) : (
-                            <div className="absolute inset-0 bg-gradient-to-br from-blue-900 to-charcoal" />
-                        )}
-
-                        {/* Overlay Gradient for Text Readability */}
-                        <div className="absolute inset-0 bg-gradient-to-t from-charcoal via-charcoal/60 to-transparent" />
-
-                        <Container className="absolute inset-0 flex flex-col justify-end pb-12 sm:pb-16 md:pb-20">
+                    <header className="bg-gradient-to-b from-[#0b192a] to-charcoal pt-32 pb-10 sm:pt-36 sm:pb-12 md:pt-40">
+                        <Container>
                             <motion.div
                                 initial={{ opacity: 0, y: 30 }}
                                 animate={{ opacity: 1, y: 0 }}
@@ -133,7 +114,7 @@ export function BlogPost() {
                                     {post.title}
                                 </h1>
 
-                                <div className="flex items-center gap-4 text-sm md:text-base text-gray-300 font-mono">
+                                <div className="flex flex-wrap items-center gap-4 text-sm md:text-base text-gray-300 font-mono">
                                     <div className="flex items-center gap-2">
                                         <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs ring-2 ring-charcoal">
                                             T
@@ -146,7 +127,30 @@ export function BlogPost() {
                                 </div>
                             </motion.div>
                         </Container>
-                    </div>
+                    </header>
+
+                    {/* Keep the entire featured image visible, without text or dark overlays. */}
+                    {post.image && <Container>
+                        <figure className="overflow-hidden rounded-xl border border-white/10 bg-[#07111f]">
+                            {failedImage === post.image ? <figcaption className="px-6 py-12 text-center text-slate-300">
+                                <p>The featured image could not be loaded.</p>
+                                <button type="button" onClick={() => setFailedImage("")} className="mt-4 rounded-lg border border-blue-300/40 px-4 py-2 text-sm font-semibold text-blue-200 hover:bg-white/5">Retry image</button>
+                            </figcaption> : <img
+                                data-blog-featured-image
+                                src={post.image}
+                                alt={post.imageAlt || post.title}
+                                className="block h-auto max-h-[720px] w-full object-contain"
+                                loading="eager"
+                                fetchPriority="high"
+                                decoding="async"
+                                onError={() => {
+                                    // Build previews have no running media API. Keep the real
+                                    // image URL in static HTML for browsers and search crawlers.
+                                    if (!(window as Window & { __TURBOAI_PRERENDER__?: boolean }).__TURBOAI_PRERENDER__) setFailedImage(post.image || "");
+                                }}
+                            />}
+                        </figure>
+                    </Container>}
 
                     {/* Check if body starts with HTML tags or plain text and wrap properly if needed, but assuming HTML string from blog.ts */}
                     <Section className="py-12 md:py-20">
@@ -218,7 +222,7 @@ export function BlogPost() {
                                         prose-hr:border-white/10 prose-hr:my-10"
                                     >
                                         {cmsEntry && cmsPublicEnabled
-                                            ? <ReactMarkdown>{cmsEntry.body}</ReactMarkdown>
+                                            ? <ReactMarkdown remarkPlugins={[remarkBlogHeadings]}>{cmsEntry.body}</ReactMarkdown>
                                             : <div dangerouslySetInnerHTML={{ __html: post.body }} />}
                                     </div>
 
@@ -272,7 +276,7 @@ export function BlogPost() {
                                             T
                                         </div>
                                         <div>
-                                            <h3 className="text-xl font-bold text-white mb-2">About the Author</h3>
+                                            <h2 className="text-xl font-bold text-white mb-2">About the Author</h2>
                                             <p className="text-gray-400 leading-relaxed">
                                                 Turbo AI is a focused team of engineers and strategists building intelligent systems that endure. We combine strategic clarity with technical depth to deliver measurable transformation.
                                             </p>

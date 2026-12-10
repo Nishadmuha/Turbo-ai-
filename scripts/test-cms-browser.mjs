@@ -27,6 +27,7 @@ let vite;
 let browser;
 let visitor;
 let cmsOffline = false;
+let failedPublicImage = '';
 const publicCmsRequests = [];
 const editorWrites = [];
 let releaseUpload;
@@ -73,7 +74,8 @@ try {
         }
       }
       if (tab === visitor && target.includes('/api/cms/')) publicCmsRequests.push(target);
-      if (tab === visitor && cmsOffline && target.includes('/api/cms/')) void request.abort();
+      if (tab === visitor && failedPublicImage && new URL(target).pathname === failedPublicImage) void request.abort();
+      else if (tab === visitor && cmsOffline && target.includes('/api/cms/')) void request.abort();
       else if (/^https?:/.test(target) && new URL(target).origin !== origin) void request.abort();
       else void request.continue();
     });
@@ -118,7 +120,11 @@ try {
   const fileInputHandle = await page.evaluateHandle(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Upload featured image')?.control);
   const fileInput = fileInputHandle.asElement();
   assert.ok(fileInput, 'The article editor needs its own featured-image upload control.');
-  await fill('Featured image description', 'A clear featured image description');
+  const featuredAlt = 'A clear featured image description';
+  const editedFeaturedAlt = 'An edited featured image description for this article';
+  const inlineAlt = 'An article diagram with [clear] alt text';
+  const editedInlineAlt = 'An edited article diagram description';
+  await fill('Featured image alt text', featuredAlt);
   console.log('CMS browser: checking editor image validation and upload persistence.');
   for (const invalidFile of [oversizedImage, unsupportedImage]) {
     const writesBefore = editorWrites.length;
@@ -145,7 +151,7 @@ try {
   await page.waitForFunction(expected => [...document.querySelectorAll('input')].some(node => node.value === expected), {}, uploadedPath);
   assert.equal(await db.collection('cms_entries').countDocuments({}), 0, 'Uploading an image must not save or publish the draft.');
   const uploadedRecord = await db.collection('cms_media').findOne({ id: uploaded.id });
-  assert.equal(uploadedRecord.alt, 'A clear featured image description');
+  assert.equal(uploadedRecord.alt, featuredAlt);
   assert.deepEqual(Buffer.from(uploadedRecord.data.buffer), imageBytes, 'Upload bytes must persist in MongoDB.');
   await page.waitForFunction(expected => [...document.querySelectorAll('img')].some(node => node.getAttribute('src') === expected && node.naturalWidth > 0), {}, uploadedPath);
   assert.ok(await page.$eval('select[aria-label="Choose hero image"]', (select, expected) => [...select.options].some(option => option.value === expected), uploadedPath), 'New uploads must appear immediately in the media library.');
@@ -160,6 +166,8 @@ try {
       if (start < 0) throw new Error('Selection fixture text was not found.');
       textarea.focus(); textarea.setSelectionRange(start, start + selected.length);
       textarea.dispatchEvent(new Event('select', { bubbles: true }));
+      // Match moving from the selected article text to a toolbar control.
+      textarea.blur();
     }, text);
   }
   await selectArticleText('blog CMS'); await button('Insert link');
@@ -179,6 +187,49 @@ try {
   assert.equal(await db.collection('cms_entries').countDocuments({}), 0, 'Link toolbar actions must not accidentally submit the article.');
   await button('Show content preview');
   assert.equal(await page.$eval(`.prose a[href="${articleLink}"]`, node => node.textContent), 'blog CMS', 'A link with URL parentheses must render correctly in preview.');
+  console.log('CMS browser: editing existing headings and enforcing heading hierarchy.');
+  await selectArticleText('A useful update');
+  await page.waitForFunction(() => document.querySelector('select[aria-label="Heading level"]')?.value === '2');
+  const firstHeadingOptions = await page.$eval('select[aria-label="Heading level"]', select => [...select.options].map(option => ({ value: option.value, disabled: option.disabled })));
+  assert.deepEqual(firstHeadingOptions.map(option => option.value), ['0', '1', '2', '3', '4', '5', '6']);
+  assert.equal(firstHeadingOptions.find(option => option.value === '1').disabled, true, 'H1 belongs to the blog title.');
+  assert.ok(firstHeadingOptions.filter(option => Number(option.value) > 2).every(option => option.disabled), 'A first heading must not skip H2.');
+  await fill('Heading level', '0');
+  assert.ok((await articleInput.asElement().evaluate(node => node.value)).startsWith('A useful update\n'), 'Paragraph selection must remove the existing heading marker.');
+  await selectArticleText('A useful update'); await fill('Heading level', '2');
+  assert.equal(await articleInput.asElement().evaluate(node => node.value), linkedBody, 'Editing an existing heading must preserve its text and surrounding article.');
+  await fill('Article (Markdown)', `${linkedBody}\n\nOperational detail\n\nFurther detail\n\nFine detail\n\nDeep detail\n\nImage placement.`);
+  for (const [text, depth] of [['Operational detail', 3], ['Further detail', 4], ['Fine detail', 5], ['Deep detail', 6]]) {
+    await selectArticleText(text);
+    await page.waitForFunction(level => !document.querySelector(`select[aria-label="Heading level"] option[value="${level}"]`)?.disabled, {}, depth);
+    const options = await page.$eval('select[aria-label="Heading level"]', select => [...select.options].map(option => ({ value: Number(option.value), disabled: option.disabled })));
+    assert.ok(options.filter(option => option.value > depth).every(option => option.disabled), `H${depth + 1} and deeper must wait for their parent heading.`);
+    await fill('Heading level', String(depth));
+    assert.ok((await articleInput.asElement().evaluate(node => node.value)).includes(`${'#'.repeat(depth)} ${text}`));
+  }
+  await selectArticleText('Operational detail'); await fill('Heading level', '2');
+  assert.ok((await articleInput.asElement().evaluate(node => node.value)).includes('## Operational detail'), 'An existing H3 must be editable as H2.');
+  await selectArticleText('Operational detail'); await fill('Heading level', '3');
+  console.log('CMS browser: inserting and editing inline image alt text from the media library.');
+  await selectArticleText('Image placement.'); await button('Insert image');
+  const beforeCancelledImage = await articleInput.asElement().evaluate(node => node.value);
+  await fill('Content image URL', '/cancelled-image.png'); await fill('Content image alt text', 'Cancelled image'); await button('Cancel image');
+  assert.equal(await articleInput.asElement().evaluate(node => node.value), beforeCancelledImage, 'Cancelling image insertion must preserve the article.');
+  await selectArticleText('Image placement.'); await button('Insert image');
+  await page.select('select[aria-label="Choose uploaded content image"]', uploadedPath);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Content image alt text')?.control?.value), featuredAlt, 'A library image must prefill its media description.');
+  await fill('Content image alt text', inlineAlt); await button('Insert image into article');
+  assert.equal(await page.$eval('.prose img', node => node.alt), inlineAlt, 'Escaped brackets in image alt text must render correctly in preview.');
+  const editImageValue = await page.$eval('select[aria-label="Choose content image to edit"]', select => select.options[1].value);
+  await page.select('select[aria-label="Choose content image to edit"]', editImageValue);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Content image URL')?.control?.value), uploadedPath);
+  await fill('Content image alt text', editedInlineAlt); await button('Update image');
+  const richBody = await articleInput.asElement().evaluate(node => node.value);
+  assert.ok(richBody.includes(editedInlineAlt));
+  assert.equal(await page.$eval('.prose img', node => node.alt), editedInlineAlt);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Featured image alt text')?.control?.value), featuredAlt, 'Editing inline alt text must not overwrite featured alt text.');
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Featured image URL')?.control?.value), uploadedPath, 'Inserting an article image must not change the featured image.');
+  assert.equal(await db.collection('cms_entries').countDocuments({}), 0, 'Heading and image toolbar actions must not submit or publish the draft.');
   await articleInput.dispose();
   await mkdir('.cms-test-data/editor-upload-link', { recursive: true });
   await page.screenshot({ path: '.cms-test-data/editor-upload-link/desktop-editor.png', fullPage: true });
@@ -196,7 +247,17 @@ try {
   assert.equal(stored.kind, 'blog');
   assert.equal(stored.seo_title, 'Blog CMS SEO test');
   assert.equal(stored.hero_image, uploadedPath, 'The uploaded featured image must survive a save.');
-  assert.equal(stored.body, linkedBody, 'The inserted link must survive a save.');
+  assert.equal(stored.hero_image_alt, featuredAlt, 'Featured image alt text must persist on the article.');
+  assert.equal(stored.body, richBody, 'The inserted link, headings, image, and edited inline alt text must survive a save.');
+  await page.reload({ waitUntil: 'networkidle0' });
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Featured image alt text')?.control?.value), featuredAlt, 'Featured image alt text must reload in the editor.');
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('label')].find(label => label.firstChild?.textContent.trim() === 'Article (Markdown)')?.control?.value), richBody, 'Inline image alt text must reload with the saved article.');
+  await fill('Featured image alt text', editedFeaturedAlt); await button('Save draft');
+  await page.waitForFunction(() => document.body.textContent.includes('All changes saved'));
+  const altEdited = await db.collection('cms_entries').findOne({ id: recordId });
+  assert.equal(altEdited.hero_image_alt, editedFeaturedAlt, 'Featured image alt text must remain editable after saving.');
+  assert.equal(altEdited.body, richBody, 'Editing featured alt text must not change inline image alt text.');
+  assert.equal((await db.collection('cms_media').findOne({ id: uploaded.id })).alt, featuredAlt, 'Per-article alt edits must not overwrite the shared media description.');
   console.log('CMS browser: checking draft isolation and publishing.');
   await visitor.bringToFront();
   await visitor.goto(`${origin}/blog/cms-browser-article`, { waitUntil: 'networkidle0' });
@@ -213,20 +274,61 @@ try {
   console.log('CMS browser: published article rendered; checking metadata.');
   await visitor.waitForSelector('meta[name="description"]');
   assert.equal(await visitor.$eval('h1', element => element.textContent), 'A practical enterprise AI update');
+  assert.equal(await visitor.$$eval('main article h1', nodes => nodes.length), 1, 'The blog title must be the only article H1.');
+  assert.deepEqual(await visitor.$$eval('main article .prose :is(h2,h3,h4,h5,h6)', nodes => nodes.map(node => node.tagName)), ['H2', 'H3', 'H4', 'H5', 'H6'], 'Published headings must retain their valid hierarchy.');
   assert.ok((await visitor.title()).includes('Blog CMS SEO test'));
   assert.ok(await visitor.$eval('article', element => element.textContent.includes('This article was written and published through the blog CMS.')));
   assert.equal(await visitor.$eval('meta[name="description"]', element => element.content), 'Search metadata saved by the SEO team in MongoDB.');
   assert.equal(await visitor.$eval(`article a[href="${articleLink}"]`, node => node.textContent), 'blog CMS', 'The saved link must render as a clickable public article link.');
   await visitor.waitForFunction(expected => [...document.querySelectorAll('main img')].some(node => node.getAttribute('src') === expected && node.naturalWidth > 0), {}, uploadedPath);
+  const featuredImage = await visitor.$eval('[data-blog-featured-image]', node => ({ src: node.getAttribute('src'), alt: node.alt, loaded: node.naturalWidth > 0, fit: getComputedStyle(node).objectFit, width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height, inFigure: Boolean(node.closest('figure')), opacity: getComputedStyle(node).opacity }));
+  assert.deepEqual({ src: featuredImage.src, alt: featuredImage.alt, loaded: featuredImage.loaded, fit: featuredImage.fit, inFigure: featuredImage.inFigure, opacity: featuredImage.opacity }, { src: uploadedPath, alt: editedFeaturedAlt, loaded: true, fit: 'contain', inFigure: true, opacity: '1' }, 'The uploaded featured image must render clearly in its own figure with saved alt text.');
+  assert.ok(featuredImage.width > 0 && featuredImage.height > 0, 'The public featured image must have visible dimensions.');
+  assert.equal(await visitor.$eval('main article .prose img', node => node.alt), editedInlineAlt, 'The saved inline image alt text must render publicly.');
+  await visitor.screenshot({ path: '.cms-test-data/editor-upload-link/published-article.png', fullPage: true });
+  console.log('CMS browser: retaining featured image markup during prerender and recovering failed visitor image loads.');
+  const prerender = await browser.newPage();
+  try {
+    await prerender.evaluateOnNewDocument(() => { window.__TURBOAI_PRERENDER__ = true; });
+    await prerender.setRequestInterception(true);
+    prerender.on('request', request => {
+      const target = request.url();
+      if (new URL(target).pathname === uploadedPath || (/^https?:/.test(target) && new URL(target).origin !== origin)) void request.abort();
+      else void request.continue();
+    });
+    const failedRequest = prerender.waitForRequest(request => new URL(request.url()).pathname === uploadedPath);
+    await prerender.goto(`${origin}/blog/cms-browser-article`, { waitUntil: 'networkidle0' });
+    await failedRequest;
+    await prerender.waitForSelector('[data-blog-featured-image]');
+    assert.deepEqual(await prerender.$eval('[data-blog-featured-image]', node => ({ src: node.getAttribute('src'), alt: node.alt, loaded: node.naturalWidth > 0 })), { src: uploadedPath, alt: editedFeaturedAlt, loaded: false }, 'Prerender must preserve image src and alt when a media server is unavailable during the build.');
+    const prerenderHtml = await prerender.content();
+    assert.ok(prerenderHtml.includes('data-blog-featured-image') && prerenderHtml.includes(uploadedPath) && prerenderHtml.includes(editedFeaturedAlt), 'The saved static HTML must retain the published featured image.');
+    assert.equal(await prerender.$$eval('button', nodes => nodes.some(node => node.textContent.trim() === 'Retry image')), false, 'Build-time image failure must not persist a visitor error screen.');
+  } finally { await prerender.close(); }
+  failedPublicImage = uploadedPath;
+  await visitor.bringToFront(); await visitor.setCacheEnabled(false);
+  await visitor.reload({ waitUntil: 'networkidle0' });
+  await visitor.waitForFunction(() => [...document.querySelectorAll('button')].some(node => node.textContent.trim() === 'Retry image'));
+  assert.equal(await visitor.$('[data-blog-featured-image]'), null, 'A failed visitor image load must show the recovery state.');
+  failedPublicImage = '';
+  const imageRetry = await visitor.evaluateHandle(() => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Retry image'));
+  await imageRetry.asElement().click(); await imageRetry.dispose();
+  await visitor.waitForFunction(() => document.querySelector('[data-blog-featured-image]')?.naturalWidth > 0);
+  assert.equal(await visitor.$eval('[data-blog-featured-image]', node => node.alt), editedFeaturedAlt, 'Retry must restore the visible image and its saved alt text.');
+  await visitor.setCacheEnabled(true);
   await fill('Title', 'Updated enterprise AI article');
   await fill('Excerpt', 'The SEO team updated this article description.');
-  await fill('Article (Markdown)', '## An updated article\n\nThe published article body can be edited without changing website pages.');
+  await fill('Article (Markdown)', `# An updated article\n\nThe published article body can be edited without changing website pages.\n\n##### Detailed update\n\n![${editedInlineAlt}](<${uploadedPath}>)`);
   await fill('SEO title', 'Updated by the SEO team'); await button('Save & publish');
   await page.waitForFunction(() => document.body.textContent.includes('Published changes saved.'));
   await visitor.bringToFront();
   await visitor.reload({ waitUntil: 'networkidle0' });
   await visitor.waitForFunction(() => document.title.includes('Updated by the SEO team'));
   assert.equal(await visitor.$eval('main h1', element => element.textContent), 'Updated enterprise AI article');
+  assert.equal(await visitor.$$eval('main article h1', nodes => nodes.length), 1, 'Pasted body H1 headings must not create another page title.');
+  assert.deepEqual(await visitor.$$eval('main article .prose :is(h2,h3,h4,h5,h6)', nodes => nodes.map(node => node.tagName)), ['H2', 'H3'], 'Pasted headings must be normalized without skipped levels.');
+  assert.equal(await visitor.$eval('[data-blog-featured-image]', node => node.alt), editedFeaturedAlt);
+  assert.equal(await visitor.$eval('main article .prose img', node => node.alt), editedInlineAlt, 'Inline image alt text must survive later article edits.');
   assert.ok(await visitor.$eval('article', element => element.textContent.includes('The published article body can be edited without changing website pages.')));
   await visitor.goto(`${origin}/blog`, { waitUntil: 'networkidle0' });
   await visitor.waitForSelector('a[href="/blog/cms-browser-article"]');
@@ -317,7 +419,7 @@ try {
   await visitor.waitForSelector('a[href="/blog/cms-browser-article"]');
   assert.ok(publicCmsRequests.every(target => !/\/entries\/(page|product|industry|solution)\//.test(target) && !/[?&]kind=(page|product|industry|solution)/.test(target)), 'Only blog records may be requested publicly.');
   assert.deepEqual(errors, [], 'CMS workflow must have no uncaught browser errors.');
-  console.log('Blog CMS browser workflow passed: real local MongoDB, inline featured-image upload/validation/persistence, safe selected-text links/preview/public rendering, draft isolation, publication and SEO edits, editor permissions, refresh, mobile, logout, main pages/products with CMS offline, and blog retry recovery. Atlas was not used.');
+  console.log('Blog CMS browser workflow passed: real local MongoDB, featured-image upload/validation/alt persistence and public figure, heading hierarchy and editing, inline library image insertion/alt edits, safe selected-text links/preview/public rendering, draft isolation, publication and SEO edits, editor permissions, refresh, mobile, logout, main pages/products with CMS offline, and blog retry recovery. Atlas was not used.');
 } catch (error) {
   if (visitor && !visitor.isClosed()) console.error('Public page diagnostic:', await visitor.evaluate(() => ({ url: location.href, metadata: [...document.head.querySelectorAll('title,meta,link[rel="canonical"],script[type="application/ld+json"]')].map(element => element.outerHTML), heading: document.querySelector('h1')?.textContent })).catch(() => 'Page closed'));
   console.error('Stored blog diagnostic:', await db.collection('cms_entries').find({}, { projection: { _id: 0, title: 1, status: 1, seo_title: 1, seo_description: 1 } }).toArray());

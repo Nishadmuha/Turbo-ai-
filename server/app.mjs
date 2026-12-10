@@ -10,6 +10,7 @@ import { passwordHash, verifyPassword, tokenHash, publicUser, validEmail } from 
 import { validateEntry, kinds, text, bad } from './validation.mjs';
 import { createBuildController } from './rebuild.mjs';
 import { MongoRateLimitStore } from './rate-limit-store.mjs';
+import { withFeaturedImageAlt } from './entry-images.mjs';
 
 const cookieName = 'turbo_cms_session';
 const publicProjection = { _id: 0 };
@@ -65,11 +66,12 @@ export async function createApp({ db, uploadDir = path.resolve('.cms-data/upload
   api.get('/entries', async (req, res) => {
     if (!kinds.includes(req.query.kind)) bad('Invalid content kind.');
     const limit = Math.min(500, Math.max(1, Math.floor(Number(req.query.limit) || 100)));
-    res.json(await entries.find({ kind: req.query.kind, status: 'published' }, { projection: { ...publicProjection, body: 0 } }).sort({ published_at: -1 }).limit(limit).toArray());
+    res.json(await withFeaturedImageAlt(db, await entries.find({ kind: req.query.kind, status: 'published' }, { projection: { ...publicProjection, body: 0 } }).sort({ published_at: -1 }).limit(limit).toArray()));
   });
   api.get('/entries/:kind/:slug', async (req, res) => {
     if (!kinds.includes(req.params.kind)) return res.status(404).json({ error: 'This CMS manages blog posts only.' });
-    res.json(await entries.findOne({ kind: 'blog', slug: req.params.slug, status: 'published' }, { projection: publicProjection }));
+    const row = await entries.findOne({ kind: 'blog', slug: req.params.slug, status: 'published' }, { projection: publicProjection });
+    res.json((await withFeaturedImageAlt(db, [row]))[0]);
   });
   api.get('/media/files/:filename', async (req, res, next) => {
     if (!/^[a-f0-9-]+\.(png|jpg|webp|gif|avif)$/.test(req.params.filename)) return res.status(404).json({ error: 'Image was not found.' });
@@ -98,11 +100,19 @@ export async function createApp({ db, uploadDir = path.resolve('.cms-data/upload
     if (req.query.status && req.query.status !== 'all') { if (!['draft', 'published'].includes(req.query.status)) bad('Invalid status.'); filter.status = req.query.status; }
     if (req.query.search) filter.title = { $regex: text(req.query.search, 200).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     const page = Math.min(10000, Math.max(0, Math.floor(Number(req.query.page) || 0)));
-    res.json({ entries: await entries.find(filter, { projection: publicProjection }).sort({ updated_at: -1 }).skip(page * 20).limit(20).toArray(), count: await entries.countDocuments(filter) });
+    res.json({ entries: await withFeaturedImageAlt(db, await entries.find(filter, { projection: publicProjection }).sort({ updated_at: -1 }).skip(page * 20).limit(20).toArray()), count: await entries.countDocuments(filter) });
   });
-  api.get('/admin/entries/:id', async (req, res) => { const row = await entries.findOne({ id: req.params.id, kind: 'blog' }, { projection: publicProjection }); if (!row) return res.status(404).json({ error: 'Blog post was not found.' }); res.json(row); });
+  api.get('/admin/entries/:id', async (req, res) => { const row = await entries.findOne({ id: req.params.id, kind: 'blog' }, { projection: publicProjection }); if (!row) return res.status(404).json({ error: 'Blog post was not found.' }); res.json((await withFeaturedImageAlt(db, [row]))[0]); });
   api.post('/admin/entries', async (req, res) => { const now = new Date().toISOString(); const row = { ...validateEntry(req.body), id: randomUUID(), created_at: now, updated_at: now }; await entries.insertOne(row); delete row._id; res.status(201).json(row); });
-  api.put('/admin/entries/:id', async (req, res) => { const row = await entries.findOneAndUpdate({ id: req.params.id, kind: 'blog' }, { $set: { ...validateEntry(req.body), updated_at: new Date().toISOString() } }, { returnDocument: 'after', projection: publicProjection }); if (!row) return res.status(404).json({ error: 'Blog post was not found.' }); res.json(row); });
+  api.put('/admin/entries/:id', async (req, res) => {
+    const input = validateEntry(req.body);
+    // Older open editor tabs do not send this field. Preserve their stored alt
+    // text; an explicit empty string from the new editor still clears it.
+    if (!Object.hasOwn(req.body, 'hero_image_alt')) delete input.hero_image_alt;
+    const row = await entries.findOneAndUpdate({ id: req.params.id, kind: 'blog' }, { $set: { ...input, updated_at: new Date().toISOString() } }, { returnDocument: 'after', projection: publicProjection });
+    if (!row) return res.status(404).json({ error: 'Blog post was not found.' });
+    res.json((await withFeaturedImageAlt(db, [row]))[0]);
+  });
   api.delete('/admin/entries/:id', admin, async (req, res) => { const result = await entries.deleteOne({ id: req.params.id, kind: 'blog' }); if (!result.deletedCount) return res.status(404).json({ error: 'Blog post was not found.' }); res.json({ ok: true }); });
   api.get('/admin/media', async (_req, res) => res.json(await media.find({}, { projection: { ...publicProjection, data: 0 } }).sort({ created_at: -1 }).limit(1000).toArray()));
   // Leave room for multipart metadata under Vercel's 4.5 MB request limit.

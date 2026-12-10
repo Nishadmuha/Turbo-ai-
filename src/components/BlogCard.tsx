@@ -23,7 +23,7 @@ export function BlogCard({ post, index }: BlogCardProps) {
                 {post.image ? (
                     <img
                         src={post.image}
-                        alt={post.title}
+                        alt={post.imageAlt || post.title}
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         loading="lazy"
                     />
@@ -44,9 +44,9 @@ export function BlogCard({ post, index }: BlogCardProps) {
                 </div>
 
                 <Link to={`/blog/${post.slug}`} className="block">
-                    <h3 className="text-xl font-semibold text-white mb-3 group-hover:text-blue-400 transition-colors line-clamp-2">
+                    <h2 className="text-xl font-semibold text-white mb-3 group-hover:text-blue-400 transition-colors line-clamp-2">
                         {post.title}
-                    </h3>
+                    </h2>
                 </Link>
 
                 <p className="text-slate-300 text-sm leading-relaxed mb-6 line-clamp-3 flex-grow">
